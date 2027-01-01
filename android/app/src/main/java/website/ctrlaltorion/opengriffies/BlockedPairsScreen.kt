@@ -59,15 +59,15 @@ fun BlockedPairsScreen(model: AppModel, onBack: () -> Unit, onOpenProfile: (Card
     if (setup) {
         AnonymousSetupDialog(
             onCookies = { jar ->
-                // Throws when Sniffies has not accepted the burner; the dialog then stays open.
-                try {
-                    model.saveAnonymousBurner(jar)
-                } catch (e: Exception) {
-                    model.notice = e.message ?: "Could not create the anonymous burner."
-                    throw e
-                }
                 setup = false
-                model.loadBlockedPairs()
+                scope.launch {
+                    try {
+                        model.saveAnonymousBurner(jar)
+                    } catch (e: Exception) {
+                        model.notice = e.message ?: "Could not create the anonymous burner."
+                    }
+                    model.loadBlockedPairs()
+                }
             },
             onClose = { setup = false },
         )

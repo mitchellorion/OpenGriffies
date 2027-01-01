@@ -86,16 +86,15 @@ fun AccountsScreen(
     if (anonymousSetup) {
         AnonymousSetupDialog(
             onCookies = { jar ->
-                // Throws when Sniffies has not accepted the burner; the dialog then stays open.
-                anonymousBusy = true
-                anonymousMessage = null
-                try {
-                    model.enableAnonymousWithCookies(jar)
-                    anonymousSetup = false
-                } catch (e: Exception) {
-                    anonymousMessage = e.message ?: "Could not summon the anonymous profile."
-                    throw e
-                } finally {
+                anonymousSetup = false
+                scope.launch {
+                    anonymousBusy = true
+                    anonymousMessage = null
+                    try {
+                        model.enableAnonymousWithCookies(jar)
+                    } catch (e: Exception) {
+                        anonymousMessage = e.message ?: "Could not summon the anonymous profile."
+                    }
                     anonymousBusy = false
                 }
             },
