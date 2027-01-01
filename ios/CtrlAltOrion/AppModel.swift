@@ -442,6 +442,9 @@ final class AppModel: ObservableObject {
 
     /// Save the anonymous burner from the browser setup. Does not summon it by itself.
     func saveAnonymousBurner(cookies: [String: String]) async throws {
+        // Confirm with Sniffies on a throwaway client before anything is stored.
+        let probe = SniffiesClient(session: nil) { _ in }
+        try await probe.verifyAnonymousCookies(cookies: cookies)
         if anonymousMode { invalidateSniffiesInbox() }
         try await sniffiesAnon.loginWithCookies(cookies: cookies, email: Self.anonymousEmail)
         if anonymousMode { invalidateSniffiesInbox() }

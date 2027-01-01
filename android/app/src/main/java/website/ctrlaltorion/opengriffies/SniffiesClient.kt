@@ -308,6 +308,40 @@ class SniffiesClient(session: SniffiesSession?, private val persist: (SniffiesSe
         persist(null)
     }
 
+    /**
+     * Check that Sniffies accepts an anonymous burner, without saving anything.
+     * Uses a throwaway session whose changes are never persisted. Throws when the server
+     * refuses the session, asks for a challenge again, or the answer is not the account.
+     */
+    suspend fun verifyAnonymousCookies(cookies: Map<String, String>) {
+        val jar = LinkedHashMap<String, String>()
+        for ((k, v) in cookies) if (k.isNotEmpty() && v.isNotEmpty()) jar[k] = v
+        if (jar["access_token"] == null || !IDs.isSniffies(jar["id"])) {
+            throw ApiError(401, "Sniffies has not finished creating the anonymous profile. Try again.")
+        }
+        val previous = session
+        val probe = SniffiesSession(
+            jar = jar, apiHost = loginHosts.first(), email = "Anonymous",
+            ownLoc = null, country = "US", units = "imperial",
+        )
+        session = probe
+        try {
+            val result = api("POST", "/api/authenticate/current", JSONObject())
+            if (result.status == 205 || result.looksBlocked) {
+                throw ApiError(401, "Sniffies has not accepted the anonymous profile yet. Finish the check and try again.")
+            }
+            requireOK(result)
+            val user = result.json()?.obj("user")
+                ?: throw ApiError(502, "Sniffies did not confirm the anonymous profile. Try again.")
+            val id = user.str("_id") ?: user.obj("data")?.str("_id")
+            if (id != null && id != jar["id"]) {
+                throw ApiError(401, "Sniffies returned a different profile. Try again.")
+            }
+        } finally {
+            session = previous
+        }
+    }
+
     private fun resetCaches() {
         synchronized(this) {
             partners.clear()

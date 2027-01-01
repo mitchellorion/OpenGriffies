@@ -162,6 +162,52 @@ class AppModel(context: Context) {
         private set
     var blockedPairsWarning by mutableStateOf<String?>(null)
         private set
+    /** Sort choice for Nearby, kept between launches. */
+    var nearbySort by mutableStateOf(ProfileSort.parse(prefs.getString("nearbySort", null), ProfileSort.Distance))
+        private set
+
+    /** Sort choice for the Harem, kept between launches. */
+    var haremSort by mutableStateOf(ProfileSort.parse(prefs.getString("haremSort", null), ProfileSort.Saved))
+        private set
+
+    fun updateNearbySort(sort: ProfileSort) {
+        nearbySort = sort
+        prefs.edit().putString("nearbySort", sort.name).apply()
+    }
+
+    fun updateHaremSort(sort: ProfileSort) {
+        haremSort = sort
+        prefs.edit().putString("haremSort", sort.name).apply()
+    }
+
+    /** When the last chat with this person happened, for the "Recent chat" order. */
+    fun lastChatAt(source: Source, userId: String): Long? =
+        conversations.filter { it.source == source && it.userId == userId }.mapNotNull { it.lastAt }.maxOrNull()
+
+    /** A card for a saved Harem profile, so it can open the live profile inside the app. */
+    fun cardForHarem(item: HaremProfile): Card {
+        if (item.source == Source.sniffies) return cardForSniffiesId(item.userId)
+        conversations.firstOrNull { it.source == Source.grindr && it.userId == item.userId }?.let { return cardFor(it) }
+        cards.firstOrNull { it.source == Source.grindr && it.id == item.userId }?.let { return it }
+        return Card(
+            id = item.userId, source = Source.grindr, name = item.name, age = item.age,
+            distanceMiles = item.distanceMiles, online = item.online, photo = emptyList(), blurb = item.blurb,
+            conversationId = null, unread = 0, accountKey = "grindr",
+        )
+    }
+
+    /** A card for a profile reference (link or id) that the user searched for. */
+    fun cardForRef(ref: ProfileRef): Card {
+        if (ref.source == Source.sniffies) return cardForSniffiesId(ref.userId)
+        conversations.firstOrNull { it.source == Source.grindr && it.userId == ref.userId }?.let { return cardFor(it) }
+        cards.firstOrNull { it.source == Source.grindr && it.id == ref.userId }?.let { return it }
+        harem.firstOrNull { it.source == Source.grindr && it.userId == ref.userId }?.let { return cardForHarem(it) }
+        return Card(
+            id = ref.userId, source = Source.grindr, name = "", age = null, distanceMiles = null, online = false,
+            photo = emptyList(), blurb = "", conversationId = null, unread = 0, accountKey = "grindr",
+        )
+    }
+
     var cards by mutableStateOf<List<Card>>(emptyList())
     var conversations by mutableStateOf<List<Conversation>>(emptyList())
     private val inboxPinsKey = "localInboxPins.v1"
@@ -531,6 +577,9 @@ class AppModel(context: Context) {
 
     /** Save the anonymous burner from the browser setup. Does not summon it by itself. */
     suspend fun saveAnonymousBurner(cookies: Map<String, String>) {
+        // Ask Sniffies first, with a throwaway session, so a burner caught before its captcha
+        // is never stored and never used by the saved anonymous client.
+        SniffiesClient(null) { }.verifyAnonymousCookies(cookies)
         if (anonymousMode) invalidateSniffiesInbox()
         sniffiesAnon.loginWithCookies(cookies, ANONYMOUS_EMAIL)
         if (anonymousMode) invalidateSniffiesInbox()

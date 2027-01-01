@@ -254,6 +254,7 @@ fun Root(
                     item = current.item,
                     onBack = { stack = stack.dropLast(1) },
                     onRemoved = { stack = stack.dropLast(1) },
+                    onOpenProfile = { stack = stack + Screen.Profile(it) },
                 )
                 is Screen.EditProfile -> EditProfileScreen(model, accountKey = current.accountKey, onBack = { stack = stack.dropLast(1) })
                 Screen.Filters -> FiltersScreen(model, onBack = { stack = stack.dropLast(1) })

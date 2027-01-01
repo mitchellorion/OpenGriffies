@@ -24,6 +24,7 @@ struct AnonymousSetupView: View {
     @State private var dataStore = WKWebsiteDataStore.nonPersistent()
     @State private var webView: WKWebView?
     @State private var finished = false
+    @State private var readyChecks = 0
 
     var body: some View {
         NavigationStack {
@@ -51,16 +52,37 @@ struct AnonymousSetupView: View {
                 if let web = webView, let jar = await anonymousWebCookies(from: dataStore),
                    jar["access_token"] != nil, IDs.isSniffies(jar["id"]),
                    isAnonymousSniffiesToken(jar["access_token"]) {
-                    let js = "(function(){var t=((document.body&&document.body.innerText)||'').toLowerCase();" +
-                        "return (t.indexOf('verify you')>=0||t.indexOf('when were you born')>=0||" +
-                        "t.indexOf('use anonymously')>=0||t.indexOf('drag and drop')>=0||" +
-                        "t.indexOf('age check')>=0)?'no':'yes';})()"
+                    // The burner cookie exists before the age check and the shape captcha.
+                    // Only a loaded map with no challenge on screen counts as finished.
+                    let js = "(function(){try{" +
+                        "var p=(location.pathname||'').toLowerCase();" +
+                        "if(!(p==='/map'||p.indexOf('/map/')===0))return 'wait';" +
+                        "if(document.readyState!=='complete')return 'wait';" +
+                        "var bad=['i-am-not-a-robot','captcha-shape','captcha-interactive','captcha-onboarding','cf-turnstile'," +
+                        "'challenges.cloudflare.com','cf-chl','challenge-platform','hcaptcha','recaptcha'];" +
+                        "var html=((document.documentElement&&document.documentElement.innerHTML)||'').toLowerCase();" +
+                        "for(var i=0;i<bad.length;i++){if(p.indexOf(bad[i])>=0||html.indexOf(bad[i])>=0)return 'wait';}" +
+                        "var t=((document.body&&document.body.innerText)||'').toLowerCase();" +
+                        "var words=['verify you','when were you born','use anonymously','drag and drop','age check','not a robot'," +
+                        "'checking your browser','just a moment'];" +
+                        "for(var j=0;j<words.length;j++){if(t.indexOf(words[j])>=0)return 'wait';}" +
+                        "var frames=document.querySelectorAll('iframe');" +
+                        "for(var k=0;k<frames.length;k++){var s=((frames[k].getAttribute('src')||'')+' '+(frames[k].getAttribute('title')||'')).toLowerCase();" +
+                        "if(s.indexOf('captcha')>=0||s.indexOf('challenge')>=0||s.indexOf('turnstile')>=0)return 'wait';}" +
+                        "return 'ready';}catch(e){return 'wait';}})()"
                     let value = try? await web.evaluateJavaScript(js)
-                    if (value as? String) == "yes" {
+                    if (value as? String) == "ready" {
+                        readyChecks += 1
+                    } else {
+                        readyChecks = 0
+                    }
+                    if readyChecks >= 2 {
                         finished = true
                         onCookies(jar)
                         break
                     }
+                } else {
+                    readyChecks = 0
                 }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }

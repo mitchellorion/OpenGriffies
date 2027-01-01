@@ -42,7 +42,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,7 +64,11 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HaremScreen(model: AppModel, onBack: () -> Unit, onOpen: (HaremProfile) -> Unit) {
-    val sorted = model.harem.sortedByDescending { it.savedAt }
+    var query by rememberSaveable { mutableStateOf("") }
+    val sorted = ProfileSorting.sortHarem(
+        model.harem.filter { ProfileSorting.matchesHarem(it, query) },
+        model.haremSort,
+    ) { model.lastChatAt(it.source, it.userId) }
     Column(Modifier.fillMaxSize().background(CB.background)) {
         TopAppBar(
             navigationIcon = {
@@ -71,7 +77,21 @@ fun HaremScreen(model: AppModel, onBack: () -> Unit, onOpen: (HaremProfile) -> U
             title = { Text("Harem", fontWeight = FontWeight.Bold) },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = CB.background, titleContentColor = CB.text),
         )
-        if (sorted.isEmpty()) {
+        if (model.harem.isNotEmpty()) {
+            SearchSortRow(
+                query = query,
+                onQuery = { query = it },
+                placeholder = "Search saved profiles",
+                sort = model.haremSort,
+                options = listOf(ProfileSort.Saved, ProfileSort.Distance, ProfileSort.Online, ProfileSort.Name, ProfileSort.RecentChat),
+                onSort = { model.updateHaremSort(it) },
+            )
+        }
+        if (sorted.isEmpty() && model.harem.isNotEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("No saved profile matches this search.", color = CB.muted, textAlign = TextAlign.Center)
+            }
+        } else if (sorted.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     "Your Harem is empty.\nTap the heart on a profile or community post to save it here.",
@@ -143,7 +163,13 @@ private fun HaremCell(model: AppModel, item: HaremProfile, onClick: () -> Unit) 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HaremProfileScreen(model: AppModel, item: HaremProfile, onBack: () -> Unit, onRemoved: () -> Unit) {
+fun HaremProfileScreen(
+    model: AppModel,
+    item: HaremProfile,
+    onBack: () -> Unit,
+    onRemoved: () -> Unit,
+    onOpenProfile: (Card) -> Unit,
+) {
     val context = LocalContext.current
     var confirmRemove by remember { mutableStateOf(false) }
     val heading = listOfNotNull(item.name.takeIf { it.isNotEmpty() }, item.age?.toString()).joinToString(", ").ifEmpty { item.source.label }
@@ -189,6 +215,21 @@ fun HaremProfileScreen(model: AppModel, item: HaremProfile, onBack: () -> Unit, 
                     Text(row.value, color = CB.text, textAlign = TextAlign.End)
                 }
             }
+            val reference = ProfileLinks.display(item.source, item.userId)
+            Text(
+                reference,
+                color = CB.blue,
+                textDecoration = TextDecoration.Underline,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClickLabel = "Open profile") { onOpenProfile(model.cardForHarem(item)) }
+                    .padding(vertical = 12.dp, horizontal = 4.dp),
+            )
+            Button(
+                onClick = { onOpenProfile(model.cardForHarem(item)) },
+                colors = ButtonDefaults.buttonColors(containerColor = CB.blue, contentColor = CB.ink),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Open profile", fontWeight = FontWeight.Bold) }
             if (item.source == Source.sniffies) {
                 OutlinedButton(
                     onClick = {

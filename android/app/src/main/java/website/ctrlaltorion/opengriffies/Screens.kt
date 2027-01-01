@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -97,6 +98,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.foundation.text.ClickableText
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -599,15 +604,17 @@ fun isAnonymousSniffiesToken(token: String?): Boolean {
 /** A real browser page that makes a Sniffies anonymous profile (age check and shape captcha). */
 @Composable
 fun AnonymousSetupDialog(
-    onCookies: (Map<String, String>) -> Unit,
+    onCookies: suspend (Map<String, String>) -> Unit,
     onClose: () -> Unit,
 ) {
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var status by remember { mutableStateOf("Waiting for you to finish the age check and the shape check.") }
+    var checking by remember { mutableStateOf(false) }
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Column(Modifier.fillMaxSize().background(CB.background)) {
+        Column(Modifier.fillMaxSize().background(CB.background).safeDrawingPadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -622,10 +629,16 @@ fun AnonymousSetupDialog(
                 OutlinedButton(onClick = onClose) { Text("Close") }
             }
             Text(
-                "Tap Use Anonymously on the page. Pick your birth year, confirm you are 18 or older, and finish the shape check. This screen closes by itself when the burner is ready.",
+                "Tap Use Anonymously on the page. Pick your birth year, confirm you are 18 or older, and finish the shape check. This screen closes by itself only after the map loads and Sniffies accepts the new profile.",
                 color = CB.muted,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 10.dp),
+            )
+            Text(
+                status,
+                color = if (checking) CB.blue else CB.muted,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             )
             AndroidView(
                 factory = { ctx ->
@@ -650,25 +663,41 @@ fun AnonymousSetupDialog(
         }
     }
     LaunchedEffect(Unit) {
+        val gate = AnonSetupGate.Tracker()
         while (true) {
-            val jar = sniffiesWebCookies()
-            val view = webView
-            if (view != null && idsValid(jar) && isAnonymousSniffiesToken(jar["access_token"])) {
-                // The burner exists before the shape check. Wait until the captcha and age gate are gone.
-                val ready = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
-                    view.evaluateJavascript(
-                        "(function(){var t=((document.body&&document.body.innerText)||'').toLowerCase();" +
-                            "return !(t.indexOf('verify you')>=0||t.indexOf('when were you born')>=0||" +
-                            "t.indexOf('use anonymously')>=0||t.indexOf('drag and drop')>=0||t.indexOf('age check')>=0);})()",
-                    ) { value -> cont.resume(value == "true") }
-                }
-                if (ready) {
-                    CookieManager.getInstance().flush()
-                    onCookies(jar)
-                    break
-                }
-            }
             delay(1000)
+            val view = webView ?: continue
+            val jar = sniffiesWebCookies()
+            if (!(idsValid(jar) && isAnonymousSniffiesToken(jar["access_token"]))) {
+                gate.offer(null)
+                continue
+            }
+            // The burner cookie exists before the shape check. Only a loaded map with no
+            // challenge on screen, seen twice in a row, counts as finished.
+            val answer = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+                view.evaluateJavascript(AnonSetupGate.probeJs) { value -> cont.resume(value) }
+            }
+            if (!gate.offer(answer)) continue
+            CookieManager.getInstance().flush()
+            val fresh = sniffiesWebCookies()
+            if (!(idsValid(fresh) && isAnonymousSniffiesToken(fresh["access_token"]))) {
+                gate.offer(null)
+                continue
+            }
+            checking = true
+            status = "Check finished. Asking Sniffies to confirm the anonymous profile…"
+            try {
+                onCookies(fresh)
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Nothing was saved. Keep the page open so the user can finish or retry.
+                checking = false
+                status = (e.message ?: "Sniffies did not accept the anonymous profile.") + " Nothing was saved; you can retry here."
+                gate.offer(null)
+                delay(4000)
+            }
         }
     }
     DisposableEffect(Unit) {
@@ -697,7 +726,12 @@ fun GridScreen(
     onViews: () -> Unit,
     onMap: () -> Unit,
 ) {
-    val shown = model.visibleCards
+    var query by rememberSaveable { mutableStateOf("") }
+    val shown = ProfileSorting.sortCards(
+        model.visibleCards.filter { ProfileSorting.matchesCard(it, query) },
+        model.nearbySort,
+    ) { model.lastChatAt(it.source, it.id) }
+    val searchedRef = ProfileLinks.fromSearch(query)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
@@ -819,6 +853,32 @@ fun GridScreen(
             },
         )
         WarningBanner(model.gridWarnings)
+        SearchSortRow(
+            query = query,
+            onQuery = { query = it },
+            placeholder = "Search name, or paste a profile link",
+            sort = model.nearbySort,
+            options = listOf(ProfileSort.Distance, ProfileSort.Online, ProfileSort.Name, ProfileSort.RecentChat),
+            onSort = { model.updateNearbySort(it) },
+            onSearch = { searchedRef?.let { onOpen(model.cardForRef(it)) } },
+        )
+        if (searchedRef != null) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Profile link or id detected (" + searchedRef.source.label + ")",
+                    color = CB.muted, fontSize = 12.sp, modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { onOpen(model.cardForRef(searchedRef)) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Open profile", color = CB.blue) }
+            }
+        } else if (query.isNotBlank()) {
+            Text(
+                "Showing " + shown.size + " matching " + (if (shown.size == 1) "profile" else "profiles"),
+                color = CB.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+            )
+        }
         if (model.filters.isActive && model.cards.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Showing ${shown.size} of ${model.cards.size}", color = CB.muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
@@ -834,7 +894,8 @@ fun GridScreen(
             shown.isEmpty() && model.gridLoadedOnce && !model.loadingGrid -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        if (model.filters.isActive) "No one matches these filters." else "No one here yet.\nTap refresh, or turn on Live location.",
+                        if (query.isNotBlank()) "No loaded profile matches this search." + (if (searchedRef != null) "\nUse Open profile to load it by its link." else "")
+                        else if (model.filters.isActive) "No one matches these filters." else "No one here yet.\nTap refresh, or turn on Live location.",
                         color = CB.muted,
                         textAlign = TextAlign.Center,
                     )
@@ -951,6 +1012,7 @@ fun ChatsScreen(model: AppModel, onOpen: (Conversation) -> Unit, onOpenProfile: 
     var filter by rememberSaveable { mutableStateOf(InboxFilter.All) }
     var accountFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var showFilters by remember { mutableStateOf(false) }
+    var chatQuery by rememberSaveable { mutableStateOf("") }
     val accounts = model.sendableSniffiesAccounts()
     if (accountFilter != null && accounts.none { it.key == accountFilter }) accountFilter = null
     val pins = model.inboxPins
@@ -959,7 +1021,7 @@ fun ChatsScreen(model: AppModel, onOpen: (Conversation) -> Unit, onOpenProfile: 
     }.partition {
         model.inboxPinKey(it)?.let(pins::contains) == true
     }
-    val list = pinnedChats + otherChats
+    val list = (pinnedChats + otherChats).filter { ProfileSorting.matchesConversation(it, chatQuery) }
     val listState = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
     val filterLabel = if (accountFilter == null) stringResource(filter.label) else {
@@ -1038,6 +1100,14 @@ fun ChatsScreen(model: AppModel, onOpen: (Conversation) -> Unit, onOpenProfile: 
             },
         )
         WarningBanner(model.chatWarnings)
+        if (model.conversations.isNotEmpty()) {
+            SearchField(
+                value = chatQuery,
+                onValueChange = { chatQuery = it },
+                placeholder = "Search chats by name or message",
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
         when {
             model.conversations.isEmpty() && model.loadingChats -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1051,6 +1121,14 @@ fun ChatsScreen(model: AppModel, onOpen: (Conversation) -> Unit, onOpenProfile: 
                         color = CB.muted,
                         textAlign = TextAlign.Center,
                     )
+                }
+            }
+            list.isEmpty() && chatQuery.isNotBlank() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("No chats match this search.", color = CB.muted)
+                        TextButton(onClick = { chatQuery = "" }) { Text("Clear search", color = CB.blue) }
+                    }
                 }
             }
             list.isEmpty() -> {
@@ -1254,6 +1332,12 @@ fun ChatScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    var showMessageSearch by rememberSaveable { mutableStateOf(false) }
+    var messageQuery by rememberSaveable { mutableStateOf("") }
+    val messageNeedle = if (showMessageSearch) messageQuery.trim() else ""
+    val shownMessages = if (messageNeedle.isEmpty()) messages else messages.filter {
+        it.text?.contains(messageNeedle, ignoreCase = true) == true
+    }
 
     suspend fun load() {
         val requested = target
@@ -1381,6 +1465,10 @@ fun ChatScreen(
                 }
             },
             actions = {
+                TextButton(onClick = {
+                    showMessageSearch = !showMessageSearch
+                    if (!showMessageSearch) messageQuery = ""
+                }) { Text(if (showMessageSearch) "Close" else "Search", color = chatAccent) }
                 if (photoMessages.isNotEmpty()) {
                     TextButton(onClick = { showChatPhotos = true }) { Text("Photos") }
                 }
@@ -1394,6 +1482,20 @@ fun ChatScreen(
             },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = CB.background, titleContentColor = CB.text),
         )
+        if (showMessageSearch) {
+            SearchField(
+                value = messageQuery,
+                onValueChange = { messageQuery = it },
+                placeholder = "Search in this chat",
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+            if (messageNeedle.isNotEmpty()) {
+                Text(
+                    shownMessages.size.toString() + (if (shownMessages.size == 1) " message found" else " messages found"),
+                    color = CB.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                )
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (!loaded && target.conversationId != null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1416,8 +1518,13 @@ fun ChatScreen(
                             )
                         }
                     }
-                    items(messages, key = { it.id }) { message ->
-                        Bubble(message, seen = message.id == theirReadId, accent = chatAccent, onOpenPhoto = { if (message.image.isNotEmpty()) onOpenPhoto(message.image) })
+                    items(shownMessages, key = { it.id }) { message ->
+                        Bubble(
+                            message, seen = message.id == theirReadId, accent = chatAccent,
+                            onOpenPhoto = { if (message.image.isNotEmpty()) onOpenPhoto(message.image) },
+                            onOpenProfile = onOpenProfile,
+                            cardForRef = { model.cardForRef(it) },
+                        )
                     }
                 }
             }
@@ -1526,7 +1633,14 @@ fun ChatScreen(
 }
 
 @Composable
-fun Bubble(message: Message, seen: Boolean, accent: Color = CB.blue, onOpenPhoto: (() -> Unit)? = null) {
+fun Bubble(
+    message: Message,
+    seen: Boolean,
+    accent: Color = CB.blue,
+    onOpenPhoto: (() -> Unit)? = null,
+    onOpenProfile: ((Card) -> Unit)? = null,
+    cardForRef: ((ProfileRef) -> Card)? = null,
+) {
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = if (message.mine) Arrangement.End else Arrangement.Start,
@@ -1556,15 +1670,45 @@ fun Bubble(message: Message, seen: Boolean, accent: Color = CB.blue, onOpenPhoto
                 }
             }
             if (!text.isNullOrEmpty()) {
-                Text(
-                    text,
-                    color = if (message.mine) CB.ink else CB.text,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (message.mine) accent else CB.card)
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .clearAndSetSemantics { contentDescription = if (message.mine) "You: $text" else "From contact: $text" },
-                )
+                val links = remember(text) { ProfileLinks.linksIn(text) }
+                val bubbleModifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (message.mine) accent else CB.card)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .clearAndSetSemantics { contentDescription = if (message.mine) "You: $text" else "From contact: $text" }
+                if (links.isEmpty()) {
+                    Text(text, color = if (message.mine) CB.ink else CB.text, modifier = bubbleModifier)
+                } else {
+                    val context = LocalContext.current
+                    val linkColor = if (message.mine) CB.ink else CB.blue
+                    val annotated = remember(text, linkColor) {
+                        buildAnnotatedString {
+                            append(text)
+                            for (link in links) {
+                                addStyle(
+                                    SpanStyle(textDecoration = TextDecoration.Underline, fontWeight = FontWeight.SemiBold, color = linkColor),
+                                    link.start, link.end,
+                                )
+                                addStringAnnotation("link", link.url, link.start, link.end)
+                            }
+                        }
+                    }
+                    ClickableText(
+                        text = annotated,
+                        style = LocalTextStyle.current.copy(color = if (message.mine) CB.ink else CB.text),
+                        modifier = bubbleModifier,
+                        onClick = { offset ->
+                            val hit = annotated.getStringAnnotations("link", offset, offset).firstOrNull() ?: return@ClickableText
+                            val url = hit.item
+                            val ref = ProfileLinks.fromLink(url)
+                            if (ref != null && onOpenProfile != null && cardForRef != null) {
+                                onOpenProfile(cardForRef(ref))
+                            } else if (!openInBrowser(context, url)) {
+                                // Not a web link and not a profile: leave it as plain text.
+                            }
+                        },
+                    )
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 message.at?.let {

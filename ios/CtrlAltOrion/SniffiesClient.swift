@@ -206,6 +206,29 @@ actor SniffiesClient {
         }
     }
 
+    /// Check that Sniffies accepts an anonymous burner, without saving anything.
+    func verifyAnonymousCookies(cookies: [String: String]) async throws {
+        var jar: [String: String] = [:]
+        for (key, value) in cookies where !key.isEmpty && !value.isEmpty { jar[key] = value }
+        guard jar["access_token"] != nil, IDs.isSniffies(jar["id"]) else {
+            throw ApiError(status: 401, message: "Sniffies has not finished creating the anonymous profile. Try again.")
+        }
+        let previous = session
+        session = SniffiesSession(
+            jar: jar, apiHost: Self.loginHosts[0], email: "Anonymous",
+            ownLoc: nil, country: "US", units: "imperial"
+        )
+        defer { session = previous }
+        let result = try await api("POST", "/api/authenticate/current", body: JSONObject())
+        if result.status == 205 {
+            throw ApiError(status: 401, message: "Sniffies has not accepted the anonymous profile yet. Finish the check and try again.")
+        }
+        _ = try requireOK(result)
+        guard JSON.object(result.data)?.obj("user") != nil else {
+            throw ApiError(status: 502, message: "Sniffies did not confirm the anonymous profile. Try again.")
+        }
+    }
+
     func logout() {
         sessionVersion &+= 1
         session = nil

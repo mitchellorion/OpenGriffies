@@ -21,6 +21,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -123,8 +130,8 @@ fun ChatPhotoGalleryDialog(photos: List<Message>, onClose: () -> Unit) {
     LaunchedEffect(photos, selectedId) {
         if (selected == null) selectedId = null
     }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(CB.background).padding(12.dp)) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Column(Modifier.fillMaxSize().background(CB.background).safeDrawingPadding().padding(12.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Chat photos", color = CB.text, fontWeight = FontWeight.Bold)
                 IconButton(onClick = onClose) {
@@ -236,7 +243,7 @@ fun PhotoDrawerDialog(
                 onClick = { picker.launch("image/*") },
                 enabled = !busy,
                 colors = ButtonDefaults.buttonColors(containerColor = CB.blue, contentColor = CB.ink),
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
             ) {
                 Text("New photo", fontWeight = FontWeight.Bold)
             }
@@ -292,73 +299,27 @@ private fun PhotoCropDialog(
         // A turned photo is a different frame; the crop opens up again.
         crop = ImagePrep.CropBox(0f, 0f, 1f, 1f)
     }
-    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(CB.background).padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Add photo", color = CB.text, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                OutlinedButton(onClick = onCancel, enabled = !busy) { Text("Cancel") }
-            }
-            error?.let { Text(it, color = CB.danger, fontSize = 13.sp, modifier = Modifier.padding(vertical = 4.dp)) }
-            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                val img = shown
-                if (img == null) {
-                    if (error == null) CircularProgressIndicator(color = CB.blue)
-                } else {
-                    val ratio = img.width.toFloat() / img.height.toFloat()
-                    val maxW = maxWidth.value
-                    val maxH = maxHeight.value
-                    val frameW = if (maxW / maxH > ratio) maxH * ratio else maxW
-                    val frameH = frameW / ratio
-                    PhotoCropFrame(
-                        bitmap = img,
-                        crop = crop,
-                        stamp = stamp,
-                        frameW = frameW.dp,
-                        frameH = frameH.dp,
-                        onCrop = { crop = it },
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                OutlinedButton(
-                    onClick = { addStep(ImagePrep.EditStep.Flip) },
-                    enabled = !busy && base != null,
-                    modifier = Modifier.weight(1f),
-                ) { Text("Flip") }
-                OutlinedButton(
-                    onClick = { addStep(ImagePrep.EditStep.Rotate) },
-                    enabled = !busy && base != null,
-                    modifier = Modifier.weight(1f),
-                ) { Text("Rotate") }
-            }
-            OutlinedButton(
-                onClick = {
-                    steps = emptyList()
-                    crop = ImagePrep.CropBox(0f, 0f, 1f, 1f)
-                },
-                enabled = !busy && (steps.isNotEmpty() || !crop.untouched),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Reset edits") }
-            if (takenOnGrindrAvailable) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Taken on Grindr watermark", color = CB.text, fontWeight = FontWeight.Bold)
-                        Text("Include the timestamp to certify the authenticity and recency of your photo", color = CB.muted, fontSize = 12.sp)
-                    }
-                    Switch(checked = stamp, onCheckedChange = { stamp = it }, enabled = !busy)
-                }
-            }
-            Button(
-                onClick = {
-                    val bytes = raw ?: return@Button
-                    val s = steps
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        // Keep every control clear of the status bar, navigation bar, cutouts and keyboard,
+        // and keep the buttons reachable in landscape by moving them beside the photo.
+        BoxWithConstraints(
+            Modifier.fillMaxSize().background(CB.background).safeDrawingPadding().imePadding().padding(12.dp),
+        ) {
+            val landscape = maxWidth > maxHeight
+            val send: () -> Unit = {
+                val bytes = raw
+                if (bytes != null) {
+                    val st = steps
                     val c = crop
                     scope.launch {
                         busy = true
                         error = null
                         try {
                             val out = withContext(Dispatchers.IO) {
-                                if (s.isEmpty() && c.untouched) bytes else ImagePrep.edit(bytes, s, c)
+                                if (st.isEmpty() && c.untouched) bytes else ImagePrep.edit(bytes, st, c)
                             }
                             onSend(out, stamp)
                         } catch (e: Exception) {
@@ -366,14 +327,132 @@ private fun PhotoCropDialog(
                         }
                         busy = false
                     }
-                },
-                enabled = !busy && base != null,
-                colors = ButtonDefaults.buttonColors(containerColor = CB.blue, contentColor = CB.ink),
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            ) {
-                Text(if (busy) "Sending…" else "Send", fontWeight = FontWeight.Bold)
+                }
+            }
+            if (landscape) {
+                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    PhotoPreviewArea(shown, error, crop, stamp, { crop = it }, Modifier.weight(1f).fillMaxHeight())
+                    Column(
+                        Modifier.width(300.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PhotoEditorHeader(onCancel, busy)
+                        error?.let { Text(it, color = CB.danger, fontSize = 13.sp) }
+                        PhotoEditorControls(
+                            busy = busy, ready = base != null, canReset = steps.isNotEmpty() || !crop.untouched,
+                            takenOnGrindrAvailable = takenOnGrindrAvailable, stamp = stamp, onStamp = { stamp = it },
+                            onFlip = { addStep(ImagePrep.EditStep.Flip) },
+                            onRotate = { addStep(ImagePrep.EditStep.Rotate) },
+                            onReset = {
+                                steps = emptyList()
+                                crop = ImagePrep.CropBox(0f, 0f, 1f, 1f)
+                            },
+                        )
+                        PhotoSendButton(busy, base != null, send)
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    PhotoEditorHeader(onCancel, busy)
+                    error?.let { Text(it, color = CB.danger, fontSize = 13.sp, modifier = Modifier.padding(vertical = 4.dp)) }
+                    PhotoPreviewArea(shown, error, crop, stamp, { crop = it }, Modifier.fillMaxWidth().weight(1f))
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState()).padding(top = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PhotoEditorControls(
+                            busy = busy, ready = base != null, canReset = steps.isNotEmpty() || !crop.untouched,
+                            takenOnGrindrAvailable = takenOnGrindrAvailable, stamp = stamp, onStamp = { stamp = it },
+                            onFlip = { addStep(ImagePrep.EditStep.Flip) },
+                            onRotate = { addStep(ImagePrep.EditStep.Rotate) },
+                            onReset = {
+                                steps = emptyList()
+                                crop = ImagePrep.CropBox(0f, 0f, 1f, 1f)
+                            },
+                        )
+                    }
+                    PhotoSendButton(busy, base != null, send)
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun PhotoEditorHeader(onCancel: () -> Unit, busy: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Add photo", color = CB.text, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        OutlinedButton(onClick = onCancel, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
+    }
+}
+
+@Composable
+private fun PhotoPreviewArea(
+    img: Bitmap?,
+    error: String?,
+    crop: ImagePrep.CropBox,
+    stamp: Boolean,
+    onCrop: (ImagePrep.CropBox) -> Unit,
+    modifier: Modifier,
+) {
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        if (img == null) {
+            if (error == null) CircularProgressIndicator(color = CB.blue)
+        } else {
+            val ratio = img.width.toFloat() / img.height.toFloat()
+            val maxW = maxWidth.value
+            val maxH = maxHeight.value
+            val frameW = if (maxW / maxH > ratio) maxH * ratio else maxW
+            val frameH = frameW / ratio
+            PhotoCropFrame(
+                bitmap = img,
+                crop = crop,
+                stamp = stamp,
+                frameW = frameW.dp,
+                frameH = frameH.dp,
+                onCrop = onCrop,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhotoEditorControls(
+    busy: Boolean,
+    ready: Boolean,
+    canReset: Boolean,
+    takenOnGrindrAvailable: Boolean,
+    stamp: Boolean,
+    onStamp: (Boolean) -> Unit,
+    onFlip: () -> Unit,
+    onRotate: () -> Unit,
+    onReset: () -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = onFlip, enabled = !busy && ready, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Flip") }
+        OutlinedButton(onClick = onRotate, enabled = !busy && ready, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Rotate") }
+    }
+    OutlinedButton(onClick = onReset, enabled = !busy && canReset, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Reset edits") }
+    if (takenOnGrindrAvailable) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.weight(1f)) {
+                Text("Taken on Grindr watermark", color = CB.text, fontWeight = FontWeight.Bold)
+                Text("Include the timestamp to certify the authenticity and recency of your photo", color = CB.muted, fontSize = 12.sp)
+            }
+            Switch(checked = stamp, onCheckedChange = onStamp, enabled = !busy)
+        }
+    }
+}
+
+@Composable
+private fun PhotoSendButton(busy: Boolean, ready: Boolean, onSend: () -> Unit) {
+    Button(
+        onClick = onSend,
+        enabled = !busy && ready,
+        colors = ButtonDefaults.buttonColors(containerColor = CB.blue, contentColor = CB.ink),
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
+    ) {
+        Text(if (busy) "Sending…" else "Send", fontWeight = FontWeight.Bold)
     }
 }
 
